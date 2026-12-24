@@ -1,0 +1,15 @@
+# your own data and settings (never published)
+config.json
+focus.json
+hub/stickies.json
+.hub-token
+live/data.js
+cache/
+out/
+art/src/
+# built or local-only
+tools/widget-rects
+tasks/
+graphify-out/
+*.tmp
+.DS_Store
