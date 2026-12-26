@@ -24,7 +24,9 @@ let steps_ = null;
 try { steps_ = await import(join(WHATCHADOIN, "src/utils/habitSteps.ts")); } catch { console.log("whatchadoin not found: habits and to-dos are off"); }
 const HAS_W = !!steps_;
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const plain = (t) => String(t).replace(/\[\[([^\]|]+)(\|([^\]]+))?\]\]/g, (_, a, __, b) => b || a).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[*_`]/g, "").trim();
+// step text for the screen: links become their words; whatchadoin counter links (+34 @Counter/Item) are hidden
+const plain = (t) => String(t).replace(/\[\[([^\]|]+)(\|([^\]]+))?\]\]/g, (_, a, __, b) => b || a).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+  .replace(/[+-]?\d*\s*@[^\s@]+(\s*[-–]\s*)?/g, " ").replace(/[*_`]/g, "").replace(/\s{2,}/g, " ").replace(/\s+([,.;:])/g, "$1").trim();
 // the token survives restarts (a page Plash already has open keeps working); kept outside the web root
 const TOKEN_FILE = join(ROOT, ".hub-token"); // gitignored, mode 600
 let TOKEN = "";
@@ -68,9 +70,31 @@ async function tool(name, args = {}) {
 }
 
 // ---------- where macOS desktop widgets sit (per display), refreshed every 20 s ----------
+// Ignore transient empty readings (Space switch, full-screen app, Mission Control) and tiny 1-4 px jitter
+// so cards and sticky notes never jump on screen.
 let zones = [];
+const zoneCache = new Map();
+const sameRects = (a, b) => a.length === b.length && a.every((r, i) =>
+  Math.abs(r.x - b[i].x) <= 4 && Math.abs(r.y - b[i].y) <= 4 &&
+  Math.abs(r.w - b[i].w) <= 4 && Math.abs(r.h - b[i].h) <= 4);
 function readZones() {
-  execFile(join(ROOT, "tools/widget-rects"), { timeout: 5000 }, (err, out) => { if (!err) { try { zones = JSON.parse(out).screens || []; } catch {} } });
+  execFile(join(ROOT, "tools/widget-rects"), { timeout: 5000 }, (err, out) => {
+    if (err) return;
+    try {
+      const screens = JSON.parse(out).screens || [];
+      if (!screens.length) return; // Plash momentarily off-screen: keep last stable layout
+      let changed = false;
+      for (const sc of screens) {
+        const k = `${sc.w}x${sc.h}`, prev = zoneCache.get(k);
+        const rects = (sc.rects || []).slice().sort((a, b) => a.x - b.x || a.y - b.y);
+        if (!prev || !sameRects(prev.rects, rects)) {
+          zoneCache.set(k, { w: sc.w, h: sc.h, rects });
+          changed = true;
+        }
+      }
+      if (changed) zones = [...zoneCache.values()];
+    } catch {}
+  });
 }
 readZones(); setInterval(readZones, 20000);
 
@@ -80,9 +104,10 @@ async function state() {
   const [gist, tasks] = await Promise.all([tool("read_daily_gist"), tool("read_quick_tasks")]);
   const timed = (gist.habits || []).filter((h) => h.startTime != null).sort((a, b) => a.startTime - b.startTime);
   // steps of every habit today, from the routine file with whatchadoin's own helpers
-  let steps = {};
+  let steps = {}, routineName = "", routineStart = "";
   try {
     const st = JSON.parse(await readFile(ROUTINE, "utf8")), r = st.routines.find((x) => x.id === st.activeRoutineId), date = today();
+    routineName = r?.name || ""; routineStart = r?.start || "";
     for (const h of r?.habits || []) {
       const labels = steps_.stepLabels(h); if (!labels.length) continue;
       const done = new Set(steps_.stepsDone(r, date, h));
@@ -96,6 +121,8 @@ async function state() {
     tasks: [...(tasks.pending || []), ...(tasks.completed || [])].map((t) => ({ id: t.id, name: t.name, done: !!t.completed })),
     stickies: await loadNotes(),
     zones,
+    routineName,
+    routineStart,
     whatchadoin: true,
   };
 }
